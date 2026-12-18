@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PotholeWatch HUD Dashboard</title>
+<meta name="claude:search" content="A dark heads-up-display style road monitoring dashboard for an ESP32-CAM pothole detector. Top stats bar (distance, time, speed, GPS fix, detections), camera view with detection boxes, pavement condition score, roughness estimate, condition map, severity donut, route map, daily chart, detection log and trips. Has a simulated demo mode and a live Firebase mode. Similar to a dashcam road survey or fleet analytics panel.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#0a0724;--bgimg:linear-gradient(165deg,#090a2b 0%,#1b1058 42%,#4b1a7d 74%,#b8449a 118%);--glow1:rgba(236,72,153,.35);--glow2:rgba(99,102,241,.35);--panel:rgba(255,255,255,.06);--solid:rgba(255,255,255,.07);--field:rgba(0,0,0,.28);--hdr:rgba(10,7,36,.72);--mapbg:rgba(8,6,30,.75);--track:rgba(255,255,255,.1);--ink:#f4f0ff;--mute:#b0a9d8;--line:rgba(255,255,255,.13);--accent:#a78bfa;--g1:#8b5cf6;--g2:#ec4899;--grad:linear-gradient(90deg,#8b5cf6,#ec4899);--ongrad:#fff;--blue:#7cb4ff;--low:#2dd4bf;--med:#fbbf24;--high:#fb7185}
+html[data-theme=green]{--bg:#03120b;--bgimg:linear-gradient(150deg,#020d08 0%,#06291a 38%,#0a4a22 66%,#27b43a 125%);--glow1:rgba(74,255,90,.32);--glow2:rgba(16,185,129,.3);--hdr:rgba(3,18,11,.72);--mapbg:rgba(2,16,10,.7);--ink:#effff3;--mute:#9fc7ac;--accent:#5dff7a;--g1:#22c55e;--g2:#b6ff3b;--grad:linear-gradient(90deg,#22c55e,#b6ff3b);--ongrad:#04140a;--blue:#7dd3fc;--low:#38bdf8}
+*{box-sizing:border-box}html{background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;min-height:100vh}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(620px 440px at 88% 104%,var(--glow1),transparent 70%),radial-gradient(700px 500px at 4% 0,var(--glow2),transparent 70%),var(--bgimg)}
+</style>
+</head>
+<body>
+<style>
+header{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:10px;padding:11px 14px;background:var(--hdr);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+.brand{flex:1;font-weight:800;letter-spacing:.04em;font-size:16px}.brand b{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.brand small{display:block;font-weight:500;letter-spacing:.02em;color:var(--mute);font-size:11px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;border:1px solid var(--line);background:var(--solid);max-width:44vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--mute)}
+.pill.on .dot{background:var(--low);animation:pulse 1.6s infinite}.pill.err .dot{background:var(--high)}
+@keyframes pulse{50%{opacity:.35}}
+button{font:inherit;font-size:13px;cursor:pointer;border:1px solid var(--line);background:var(--solid);color:var(--ink);border-radius:99px;padding:7px 14px}
+button:hover{border-color:rgba(255,255,255,.4)}button.primary{background:var(--grad);border-color:transparent;color:var(--ongrad);font-weight:700;box-shadow:0 6px 20px -6px var(--g1)}
+main{max-width:1280px;margin:0 auto;padding:12px 12px 60px;display:grid;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:14px;min-width:0;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);box-shadow:0 10px 40px -18px rgba(0,0,0,.6)}
+.card h2{margin:0 0 10px;font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--mute);font-weight:700}
+#toast{display:none;border-radius:16px;padding:11px 14px;font-weight:700;background:rgba(30,10,40,.85);backdrop-filter:blur(10px);border:1px solid var(--high);border-left-width:6px;letter-spacing:.02em}
+#toast.show{display:block}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+</style>
+<header>
+  <div class="brand">POTHOLE<b>WATCH.</b><small>ESP32-CAM road monitor · MITS Gwalior</small></div>
+  <span class="pill" id="status"><span class="dot"></span><span id="statusTxt">Starting</span></span>
+  <button id="theme" aria-label="Switch colour theme" title="Switch theme">◐</button>
+  <button id="gear" aria-label="Settings">⚙</button>
+</header>
+<main>
+<div id="toast" role="status"></div>
+
+<style>
+#settings{display:none}#settings.open{display:block}
+#settings label{display:block;font-size:12px;color:var(--mute);margin:10px 0 4px}
+#settings input[type=text]{width:100%;padding:9px 10px;border-radius:9px;border:1px solid var(--line);background:var(--field);color:var(--ink);font:inherit}
+details{margin-top:10px;font-size:13px;color:var(--mute)}pre{background:var(--field);padding:10px;border-radius:9px;overflow:auto;font-size:12px;color:var(--ink);border:1px solid var(--line)}
+</style>
+<section class="card" id="settings">
+  <h2>Data source</h2>
+  <div class="row" style="margin:0 0 6px">
+    <button id="modeDemo">Demo mode (simulated drive)</button>
+    <button id="modeLive">Live mode (Firebase)</button>
+  </div>
+  <label for="dburl">Firebase Realtime Database URL</label>
+  <input type="text" id="dburl" placeholder="https://your-project-default-rtdb.firebaseio.com" autocomplete="off">
+  <label for="camurl">ESP32-CAM stream URL (optional, e.g. http://192.168.1.50:81/stream)</label>
+  <input type="text" id="camurl" placeholder="leave empty for the simulated camera view" autocomplete="off">
+  <div class="row"><button class="primary" id="save">Save &amp; connect</button><button id="clear">Restart demo</button></div>
+  <details><summary>What the ESP32 should send</summary>
+<pre>PUT/POST  {DB_URL}/potholes.json
+{ "ts": 1766000000,        // unix seconds (or omit)
+  "lat": 26.2412, "lng": 78.1871,
+  "severity": 2,           // 1 low, 2 medium, 3 high
+  "dir": "right",          // ahead | left | right
+  "dist": 10,              // metres ahead
+  "g": 1.8,                // optional peak accel
+  "trip": "T1" }
+
+PUT  {DB_URL}/live.json
+{ "lat": 26.2412, "lng": 78.1871, "speed": 32 }</pre>
+  <div style="margin-top:6px">A camera stream on http:// only shows if this page is also served over http (browsers block mixed content).</div></details>
+</section>
+
+<style>
+.top{display:grid;grid-template-columns:repeat(2,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:20px;overflow:hidden;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+.top>div{background:var(--panel);padding:10px 12px;display:flex;gap:10px;align-items:center;min-width:0}
+.top>div:last-child{grid-column:span 2}
+@media(min-width:820px){.top{grid-template-columns:repeat(5,1fr)}.top>div:last-child{grid-column:auto}}
+.top svg{flex:none;color:var(--accent)}
+.top small{display:block;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--mute)}
+.top b{font-size:19px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.top .sub{font-size:13px;font-weight:700;margin-left:10px}
+</style>
+<section class="top" id="top"></section>
+
+<style>
+.hud{display:grid;gap:12px}
+@media(min-width:980px){.hud{grid-template-columns:210px minmax(0,1fr) 280px;align-items:start}}
+.camwrap{position:relative;aspect-ratio:16/9;border-radius:20px;overflow:hidden;border:1px solid var(--line);background:#000;order:-1;box-shadow:0 10px 40px -18px rgba(0,0,0,.7)}
+@media(min-width:980px){.camwrap{order:0}}
+.camwrap img,.camwrap svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.camwrap img{object-fit:cover}
+.tag{position:absolute;left:10px;top:10px;font-size:10px;letter-spacing:.1em;font-weight:700;text-transform:uppercase;background:rgba(0,0,0,.6);border:1px solid var(--line);padding:3px 8px;border-radius:6px;z-index:2}
+.tag i{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--high);margin-right:6px;animation:pulse 1.4s infinite}
+.mi{display:flex;gap:10px;align-items:flex-start;padding:10px 4px;border-bottom:1px solid var(--line)}.mi:last-child{border-bottom:0}
+.mi svg{flex:none;color:var(--accent);margin-top:2px}.mi small{display:block;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--mute)}
+.mi b{font-size:15px;font-weight:600}
+.gauge{height:8px;border-radius:5px;background:linear-gradient(90deg,#ff4d4f,#f5b301 50%,#3ddc84);position:relative;margin-top:10px}
+.gauge i{position:absolute;top:-5px;width:3px;height:18px;background:#fff;border-radius:2px;transform:translateX(-50%);transition:left .6s}
+.big{font-size:30px;font-weight:600;letter-spacing:-.02em}.big span{font-size:17px;color:var(--mute)}
+.side{display:grid;gap:12px}
+.donutbox{display:flex;align-items:center;gap:14px}
+.donutbox ul{list-style:none;margin:0;padding:0;flex:1;font-size:13px}.donutbox li{display:flex;justify-content:space-between;padding:2px 0}
+.tbtn{width:100%;margin-top:6px;text-align:left}
+</style>
+<section class="hud">
+  <div class="card" id="left"></div>
+  <div class="camwrap" id="camwrap">
+    <span class="tag" id="camTag"></span>
+    <img id="camImg" alt="ESP32-CAM live feed" style="display:none">
+    <svg id="cam" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Camera view with detections"></svg>
+  </div>
+  <div class="side">
+    <div class="card"><h2>Pavement condition (PCI, est.)</h2><div class="big" id="pciBig">–<span>/100</span></div><div class="gauge"><i id="pciMark" style="left:50%"></i></div></div>
+    <div class="card"><h2>Condition map</h2><svg id="mini" viewBox="0 0 260 150" width="100%" role="img" aria-label="Condition map"></svg></div>
+    <div class="card"><h2>Severity distribution</h2><div class="donutbox"><svg id="donut" viewBox="0 0 90 90" width="96" height="96" role="img" aria-label="Severity donut"></svg><ul id="donutList"></ul></div></div>
+    <div class="card"><h2>Export ready</h2><button class="tbtn" id="expCsv">Copy CSV</button><button class="tbtn" id="expGeo">Copy GeoJSON (for QGIS / maps)</button></div>
+  </div>
+</section>
+
+<style>
+#map{width:100%;height:auto;display:block;border-radius:14px;background:var(--mapbg)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mute);margin-top:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+#sel{font-size:13px;margin-top:8px;min-height:20px}.veh{animation:pulse 1.4s infinite}
+a{color:var(--blue)}
+</style>
+<section class="card">
+  <h2>Route map &amp; live position</h2>
+  <svg id="map" viewBox="0 0 600 360" role="img" aria-label="Pothole map"></svg>
+  <div class="legend"><span><i style="background:var(--low)"></i>Low</span><span><i style="background:var(--med)"></i>Medium</span><span><i style="background:var(--high)"></i>High</span><span><i style="background:var(--blue)"></i>Vehicle</span><span>Tap a marker for details</span></div>
+  <div id="sel"></div>
+</section>
+
+<style>
+.two{display:grid;gap:12px}@media(min-width:760px){.two{grid-template-columns:1fr 1.4fr}}
+.bar{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:13px}
+.bar .t{flex:1;height:10px;background:var(--track);border-radius:6px;overflow:hidden}.bar .t i{display:block;height:100%;border-radius:6px}
+.bar em{font-style:normal;font-variant-numeric:tabular-nums;width:28px;text-align:right;font-weight:700}.bar span{width:64px;color:var(--mute)}
+</style>
+<section class="two">
+  <div class="card"><h2>Severity analysis</h2><div id="sevBars"></div><div style="font-size:12px;color:var(--mute);margin-top:6px" id="sevNote"></div></div>
+  <div class="card"><h2>Potholes per day (last 7 days)</h2><svg id="days" viewBox="0 0 400 170" width="100%" role="img" aria-label="Potholes per day"></svg></div>
+</section>
+
+<style>
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.chips button{padding:5px 11px;font-size:12px}.chips button.on{background:var(--grad);border-color:transparent;color:var(--ongrad);font-weight:700}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px;white-space:nowrap}
+th{text-align:left;color:var(--mute);font-weight:700;font-size:11px;letter-spacing:.08em;text-transform:uppercase;padding:6px 8px;border-bottom:1px solid var(--line)}td{padding:8px;border-bottom:1px solid var(--line)}
+.sev{display:inline-block;padding:2px 9px;border-radius:99px;color:#0a0a0a;font-size:12px;font-weight:700}
+</style>
+<section class="card">
+  <h2>Detection log</h2>
+  <div class="chips" id="chips"></div>
+  <div class="tw"><table><thead><tr><th>Time</th><th>Trip</th><th>Severity</th><th>Voice alert</th><th>Location</th></tr></thead><tbody id="log"></tbody></table></div>
+  <div class="row"><button id="copy">Copy log as CSV</button></div>
+</section>
+
+<style>
+.trips{display:grid;gap:10px}@media(min-width:720px){.trips{grid-template-columns:repeat(3,1fr)}}
+.trip{border:1px solid var(--line);border-radius:14px;padding:10px 12px;font-size:13px;background:var(--solid)}.trip b{font-size:15px}
+.trip.cur{border-color:var(--accent)}
+</style>
+<section class="card"><h2>Trips</h2><div class="trips" id="trips"></div></section>
+</main>
+
+<script>
+const $=s=>document.querySelector(s);
+const COL={1:'var(--low)',2:'var(--med)',3:'var(--high)'},NAME={1:'Low',2:'Medium',3:'High'};
+const S={potholes:[],live:null,liveAt:0,lastTs:null,trail:[],dist:0,speed:0,tripStart:Date.now(),seen:new Set(),firstSeen:{},primed:false,filter:0,mode:'demo',url:'',cam:'',selId:null,timer:null,tick:null};
+const IC={target:'<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',chip:'<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',wave:'<path d="M2 12h4l3-7 4 14 3-7h6"/>',road:'<path d="M8 3 4 21M16 3l4 18M12 5v3M12 11v3M12 17v3"/>',shield:'<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',speed:'<path d="M4 18a9 9 0 1 1 16 0"/><path d="M12 14l4-5"/>',sat:'<path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="4"/>',check:'<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',doc:'<path d="M6 3h9l4 4v14H6z"/><path d="M9 13h6M9 17h6"/>'};
+const ico=n=>`<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${IC[n]}</svg>`;
+
+try{const c=JSON.parse(localStorage.getItem('pw_cfg')||'{}');S.mode=c.mode||'demo';S.url=c.url||'';S.cam=c.cam||''}catch(e){}
+function saveCfg(){try{localStorage.setItem('pw_cfg',JSON.stringify({mode:S.mode,url:S.url,cam:S.cam}))}catch(e){}}
+
+/* ---------- helpers ---------- */
+function norm(id,o){
+  let s=o.severity??o.sev;
+  if(typeof s==='string')s={low:1,medium:2,med:2,high:3}[s.toLowerCase()]||+s||1;
+  s=Math.min(3,Math.max(1,Math.round(+s||1)));
+  let ts=+o.ts||0; if(ts&&ts<1e11)ts*=1000;
+  if(ts<1.4e12){ if(!S.firstSeen[id])S.firstSeen[id]=Date.now(); ts=S.firstSeen[id]; }
+  return{id,ts,lat:+o.lat,lng:+o.lng,sev:s,dir:String(o.dir||o.direction||'ahead').toLowerCase(),dist:Math.round(+(o.dist??o.distance??0)),g:+(o.g??0),trip:String(o.trip||'T1')};
+}
+const fmtT=t=>new Date(t).toLocaleString([], {day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+const say=p=>`Pothole ${p.dist?p.dist+' m ':''}${p.dir==='ahead'?'ahead':p.dir}`;
+const valid=p=>p&&isFinite(p.lat)&&isFinite(p.lng)&&(p.lat||p.lng);
+const hash=s=>{let h=0;for(const c of String(s))h=(h*31+c.charCodeAt(0))>>>0;return h};
+const conf=p=>(0.62+(hash(p.id)%34)/100).toFixed(2);
+function hav(a,b){const R=6371000,r=Math.PI/180,dLa=(b.lat-a.lat)*r,dLn=(b.lng-a.lng)*r,x=Math.sin(dLa/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dLn/2)**2;return 2*R*Math.asin(Math.sqrt(x))}
+const pad2=n=>String(n).padStart(2,'0');
+function status(t,cls){const el=$('#status');el.className='pill '+(cls||'');$('#statusTxt').textContent=t}
+let toastT;function toast(p){const el=$('#toast');el.style.borderColor=el.style.borderLeftColor=COL[p.sev];el.textContent='⚠ '+say(p)+' · '+NAME[p.sev]+' severity';el.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>el.classList.remove('show'),5000)}
+
+/* ---------- derived ---------- */
+function trips(){
+  const m={};
+  S.potholes.forEach(p=>{const t=m[p.trip]||(m[p.trip]={id:p.trip,n:0,high:0,a:p.ts,b:p.ts});t.n++;if(p.sev===3)t.high++;t.a=Math.min(t.a,p.ts);t.b=Math.max(t.b,p.ts)});
+  return Object.values(m).sort((x,y)=>y.b-x.b);
+}
+function metrics(){
+  const T=trips(),cur=T[0]?S.potholes.filter(p=>p.trip===T[0].id):[];
+  const n=[0,0,0,0];S.potholes.forEach(p=>n[p.sev]++);
+  const c=[0,0,0,0];cur.forEach(p=>c[p.sev]++);
+  const km=Math.max(S.dist/1000,1);
+  const pci=cur.length?Math.round(Math.max(0,100-(3*c[3]+2*c[2]+c[1])/km*12)):100;
+  const gs=cur.map(p=>p.g).filter(g=>g>0),iri=gs.length?1.2+.9*gs.reduce((a,b)=>a+b,0)/gs.length:(cur.length?2.0:0);
+  const confd=cur.length>=10?'High':cur.length>=4?'Medium':'Building';
+  return{n,c,pci,iri,confd,cur,total:S.potholes.length};
+}
+
+/* ---------- top bar & left panel ---------- */
+function renderTop(){
+  const m=metrics(),el=Math.max(0,Date.now()-S.tripStart)/1000;
+  const t=`${pad2(Math.floor(el/3600))}:${pad2(Math.floor(el/60)%60)}:${pad2(Math.floor(el%60))}`;
+  const fix=S.live&&valid(S.live)&&Date.now()-S.liveAt<10000;
+  const n=m.n;
+  $('#top').innerHTML=
+   `<div>${ico('road')}<span><small>Distance</small><b>${(S.dist/1000).toFixed(2)} km</b></span></div>`+
+   `<div>${ico('clock')}<span><small>Time</small><b>${t}</b></span></div>`+
+   `<div>${ico('speed')}<span><small>Speed</small><b>${Math.round(S.speed||0)} km/h</b></span></div>`+
+   `<div>${ico('sat')}<span><small>GPS</small><b style="font-size:15px;color:${fix?'var(--low)':'var(--high)'}">● ${fix?'FIX':'NO FIX'}</b></span></div>`+
+   `<div>${ico('target')}<span><small>Detections</small><b>${m.total}</b><span class="sub" style="color:var(--high)">High ${n[3]}</span><span class="sub" style="color:var(--med)">Med ${n[2]}</span><span class="sub" style="color:var(--low)">Low ${n[1]}</span></span></div>`;
+}
+function renderLeft(m){
+  const camOn=S.mode==='demo'||!!S.cam;
+  $('#left').innerHTML=
+   `<div class="mi">${ico('target')}<div><small>AI detections</small><b style="color:var(--low)">${m.total}</b></div></div>`+
+   `<div class="mi">${ico('shield')}<div><small>PCI (est.)</small><b>${m.pci}/100</b></div></div>`+
+   `<div class="mi">${ico('wave')}<div><small>IRI (est.)</small><b>${m.iri?m.iri.toFixed(1)+' m/km':'–'}</b></div></div>`+
+   `<div class="mi">${ico('chip')}<div><small>Sensors</small><b style="font-size:13px;font-weight:500">ESP32-CAM ${camOn?'●':'○'}<br>MPU6050 · NEO-6M</b></div></div>`+
+   `<div class="mi">${ico('doc')}<div><small>Method</small><b style="font-size:13px;font-weight:500">ASTM D6433-style<br>score, simplified</b></div></div>`+
+   `<div class="mi">${ico('check')}<div><small>Confidence</small><b>${m.confd}</b></div></div>`;
+}
+function renderRight(m){
+  $('#pciBig').innerHTML=`${m.pci}<span>/100</span>`;$('#pciMark').style.left=m.pci+'%';
+  const n=m.n,tot=Math.max(1,m.total),C=2*Math.PI*34;let off=0,g='<circle cx="45" cy="45" r="34" fill="none" stroke="var(--track)" stroke-width="10"/>';
+  [3,2,1].forEach(s=>{const len=n[s]/tot*C;if(len>0){g+=`<circle cx="45" cy="45" r="34" fill="none" stroke="${COL[s]}" stroke-width="10" stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-off}" transform="rotate(-90 45 45)"/>`;off+=len}});
+  $('#donut').innerHTML=g+`<text x="45" y="50" text-anchor="middle" font-size="16" font-weight="700" fill="var(--ink)">${m.total}</text>`;
+  $('#donutList').innerHTML=[3,2,1].map(s=>`<li><span style="color:${COL[s]}">${NAME[s]}</span><b>${m.total?Math.round(n[s]/m.total*100):0}%</b></li>`).join('');
+}
+
+/* ---------- camera view ---------- */
+function renderCam(){
+  const now=Date.now(),useCam=!!S.cam;
+  const img=$('#camImg');
+  if(useCam){if(img.dataset.src!==S.cam){img.dataset.src=S.cam;img.src=S.cam}img.style.display='block'}else img.style.display='none';
+  $('#camTag').innerHTML=useCam?'<i></i>Live feed':'<i></i>Simulated view';
+  let g='';
+  if(!useCam){
+    g+=`<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b1a33"/><stop offset="1" stop-color="#3a4a5e"/></linearGradient><linearGradient id="rd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a4f57"/><stop offset="1" stop-color="#23262b"/></linearGradient></defs>`+
+     `<rect width="640" height="360" fill="url(#sky)"/><path d="M0 150l40-22 60 14 70-26 60 20 80-18 90 16 70-22 80 20 50-12v60H0z" fill="#101a14"/><rect y="150" width="640" height="210" fill="#161a17"/>`+
+     `<polygon points="290,150 350,150 640,320 640,360 0,360 0,320" fill="url(#rd)"/>`+
+     `<polyline points="288,150 0,318" stroke="#e8ecf4" stroke-opacity=".7" stroke-width="3" fill="none"/><polyline points="352,150 640,318" stroke="#e8ecf4" stroke-opacity=".7" stroke-width="3" fill="none"/>`+
+     `<polygon points="317,150 322,150 345,340 275,340" fill="#d9a400" fill-opacity=".85"/><polygon points="321,150 323,150 331,340 322,340" fill="#23262b"/>`+
+     `<path d="M0 360v-34q320-34 640 0v34z" fill="#0b0d10"/>`;
+  }
+  const recent=S.potholes.filter(p=>now-p.ts<12000).sort((a,b)=>b.ts-a.ts).slice(0,3);
+  recent.forEach(p=>{
+    const t=1-Math.min(p.dist||15,30)/30,cy=185+t*105,half=15+(cy-150)/210*290,f=p.dir==='left'?-.4:p.dir==='right'?.4:0;
+    const cx=320+f*half,w=40+t*100,h=w*.42,op=1-(now-p.ts)/12000*.6,c=getComputedStyle(document.documentElement).getPropertyValue(p.sev===3?'--high':p.sev===2?'--med':'--low');
+    const lab=`POTHOLE ${conf(p)} · ${NAME[p.sev]}`;
+    g+=`<g opacity="${op.toFixed(2)}"><rect x="${(cx-w/2).toFixed(0)}" y="${(cy-h/2).toFixed(0)}" width="${w.toFixed(0)}" height="${h.toFixed(0)}" fill="${c}" fill-opacity=".12" stroke="${c}" stroke-width="2"/>`+
+        `<rect x="${(cx-w/2).toFixed(0)}" y="${(cy-h/2-20).toFixed(0)}" width="${lab.length*6.4+12}" height="18" fill="#0a0d12" fill-opacity=".85" stroke="${c}"/><text x="${(cx-w/2+6).toFixed(0)}" y="${(cy-h/2-7).toFixed(0)}" font-size="11" font-weight="700" fill="${c}" font-family="system-ui,sans-serif">${lab}</text></g>`;
+  });
+  $('#cam').innerHTML=g;
+}
+
+/* ---------- maps ---------- */
+function makeProj(pts,W,H,pad){
+  const lat0=pts.reduce((a,p)=>a+p[0],0)/pts.length,k=Math.cos(lat0*Math.PI/180);
+  const xs=pts.map(p=>p[1]*k),ys=pts.map(p=>p[0]);
+  const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
+  const sc=Math.min((W-2*pad)/Math.max(maxX-minX,2e-4),(H-2*pad)/Math.max(maxY-minY,2e-4));
+  const ox=(W-(maxX-minX)*sc)/2,oy=(H-(maxY-minY)*sc)/2;
+  return{X:lng=>ox+(lng*k-minX)*sc,Y:lat=>H-oy-(lat-minY)*sc};
+}
+function drawMap(svg,P,mini){
+  const W=mini?260:600,H=mini?150:360,pad=mini?14:34;
+  const pts=P.filter(valid).map(p=>[p.lat,p.lng]);
+  if(S.live&&valid(S.live))pts.push([S.live.lat,S.live.lng]);
+  if(!pts.length){svg.innerHTML=`<text x="${W/2}" y="${H/2}" text-anchor="middle" fill="var(--mute)" font-size="${mini?11:14}">No GPS points yet</text>`;return}
+  const {X,Y}=makeProj(pts,W,H,pad);let g='';
+  if(!mini){for(let i=1;i<6;i++)g+=`<line x1="${i*100}" y1="0" x2="${i*100}" y2="${H}" stroke="var(--line)"/>`;for(let i=1;i<4;i++)g+=`<line x1="0" y1="${i*90}" x2="${W}" y2="${i*90}" stroke="var(--line)"/>`}
+  else g+=`<rect width="${W}" height="${H}" fill="var(--mapbg)"/>`;
+  const byTrip={};P.filter(valid).forEach(p=>(byTrip[p.trip]=byTrip[p.trip]||[]).push(p));
+  Object.values(byTrip).forEach(a=>{a.sort((x,y)=>x.ts-y.ts);
+    if(mini){for(let i=1;i<a.length;i++)g+=`<line x1="${X(a[i-1].lng).toFixed(1)}" y1="${Y(a[i-1].lat).toFixed(1)}" x2="${X(a[i].lng).toFixed(1)}" y2="${Y(a[i].lat).toFixed(1)}" stroke="${COL[a[i].sev]}" stroke-width="3" stroke-linecap="round" stroke-opacity=".9"/>`}
+    else if(a.length>1)g+=`<polyline fill="none" stroke="var(--mute)" stroke-opacity=".45" stroke-dasharray="4 5" stroke-width="2" points="${a.map(p=>X(p.lng).toFixed(1)+','+Y(p.lat).toFixed(1)).join(' ')}"/>`});
+  if(!mini){
+    if(S.trail.length>1)g+=`<polyline fill="none" stroke="var(--blue)" stroke-width="3" stroke-linecap="round" points="${S.trail.map(p=>X(p[1]).toFixed(1)+','+Y(p[0]).toFixed(1)).join(' ')}"/>`;
+    P.filter(valid).forEach(p=>{const sel=p.id===S.selId;g+=`<circle data-id="${p.id}" cx="${X(p.lng).toFixed(1)}" cy="${Y(p.lat).toFixed(1)}" r="${(4+p.sev*2)+(sel?3:0)}" fill="${COL[p.sev]}" fill-opacity=".85" stroke="var(--bg)" stroke-width="${sel?3:1.5}" style="cursor:pointer"/>`});
+  }
+  if(S.live&&valid(S.live))g+=`<circle class="veh" cx="${X(S.live.lng)}" cy="${Y(S.live.lat)}" r="${mini?9:14}" fill="var(--blue)" fill-opacity=".25"/><circle cx="${X(S.live.lng)}" cy="${Y(S.live.lat)}" r="${mini?4:6}" fill="var(--blue)" stroke="#fff" stroke-width="2"/>`;
+  svg.innerHTML=g;
+  if(!mini)svg.querySelectorAll('circle[data-id]').forEach(c=>c.onclick=()=>{S.selId=c.dataset.id;showSel();drawMap(svg,P,false)});
+}
+function showSel(){
+  const p=S.potholes.find(x=>x.id===S.selId);
+  $('#sel').innerHTML=p?`<b style="color:${COL[p.sev]}">${NAME[p.sev]}</b> pothole · ${fmtT(p.ts)} · “${say(p)}” · trip ${p.trip}${p.g?' · peak '+p.g+' g':''} · <a href="https://www.google.com/maps?q=${p.lat},${p.lng}" target="_blank" rel="noopener">open in Maps</a>`:'';
+}
+
+/* ---------- other cards ---------- */
+function renderSev(P){
+  const n=[0,0,0,0];P.forEach(p=>n[p.sev]++);const mx=Math.max(1,...n);
+  $('#sevBars').innerHTML=[3,2,1].map(s=>`<div class="bar"><span>${NAME[s]}</span><div class="t"><i style="width:${n[s]/mx*100}%;background:${COL[s]}"></i></div><em>${n[s]}</em></div>`).join('');
+  $('#sevNote').textContent=P.length?`${Math.round(n[3]/P.length*100)}% of detections are high severity.`:'Waiting for detections…';
+}
+function renderDays(P){
+  const days=[],now=new Date();now.setHours(0,0,0,0);
+  for(let i=6;i>=0;i--){const d=new Date(now);d.setDate(d.getDate()-i);days.push({d,n:0})}
+  P.forEach(p=>{const t=new Date(p.ts);t.setHours(0,0,0,0);const o=days.find(x=>+x.d===+t);if(o)o.n++});
+  const mx=Math.max(3,...days.map(d=>d.n));let g='';
+  days.forEach((d,i)=>{const h=d.n/mx*110,x=14+i*55;
+    g+=`<rect x="${x}" y="${130-h}" width="38" height="${h}" rx="6" fill="url(#dg)" fill-opacity="${i===6?1:.6}"/><text x="${x+19}" y="${124-h}" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">${d.n||''}</text><text x="${x+19}" y="152" text-anchor="middle" font-size="11" fill="var(--mute)">${d.d.toLocaleDateString([], {weekday:'short'})}</text>`});
+  $('#days').innerHTML=`<defs><linearGradient id="dg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--g2)"/><stop offset="1" style="stop-color:var(--g1)"/></linearGradient></defs><line x1="6" y1="130" x2="394" y2="130" stroke="var(--line)"/>`+g;
+}
+function renderLog(P){
+  const chips=[['All',0],['Low',1],['Medium',2],['High',3]];
+  $('#chips').innerHTML=chips.map(([l,v])=>`<button data-f="${v}" class="${S.filter===v?'on':''}">${l}</button>`).join('');
+  $('#chips').querySelectorAll('button').forEach(b=>b.onclick=()=>{S.filter=+b.dataset.f;render()});
+  const rows=P.filter(p=>!S.filter||p.sev===S.filter).slice(0,50);
+  $('#log').innerHTML=rows.length?rows.map(p=>`<tr><td>${fmtT(p.ts)}</td><td>${p.trip}</td><td><span class="sev" style="background:${COL[p.sev]}">${NAME[p.sev]}</span></td><td>${say(p)}</td><td>${valid(p)?`<a href="https://www.google.com/maps?q=${p.lat},${p.lng}" target="_blank" rel="noopener">${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}</a>`:'no GPS fix'}</td></tr>`).join(''):`<tr><td colspan="5" style="color:var(--mute)">Nothing here yet.</td></tr>`;
+}
+function renderTrips(T){
+  $('#trips').innerHTML=T.slice(0,9).map((t,i)=>`<div class="trip ${i===0?'cur':''}"><b>Trip ${t.id}</b><br>${t.n} potholes · ${t.high} high<br><span style="color:var(--mute)">${fmtT(t.a)} → ${new Date(t.b).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span></div>`).join('')||'<span style="color:var(--mute)">No trips yet.</span>';
+}
+function render(){
+  const P=S.potholes.slice().sort((a,b)=>b.ts-a.ts),T=trips(),m=metrics();
+  renderTop();renderLeft(m);renderRight(m);renderCam();
+  drawMap($('#map'),P,false);drawMap($('#mini'),P,true);
+  renderSev(P);renderDays(P);renderLog(P);renderTrips(T);
+}
+
+/* ---------- ingest ---------- */
+function ingest(list){
+  const fresh=list.filter(p=>!S.seen.has(p.id));
+  fresh.forEach(p=>S.seen.add(p.id));
+  S.potholes=list;
+  if(S.primed)fresh.sort((a,b)=>a.ts-b.ts).forEach(toast);
+  S.primed=true;render();
+}
+function setLive(l){
+  const now=Date.now(),prev=S.live;
+  if(valid(l)){
+    if(valid(prev)){const d=hav(prev,l),dt=Math.max(.2,(now-S.liveAt)/1000);
+      if(d>2&&d<500){S.dist+=d;if(!isFinite(l.speed))l.speed=d/dt*3.6}else if(!isFinite(l.speed))l.speed=0}
+    S.liveAt=now;
+    const last=S.trail[S.trail.length-1];if(!last||last[0]!==l.lat||last[1]!==l.lng){S.trail.push([l.lat,l.lng]);if(S.trail.length>150)S.trail.shift()}
+    if(isFinite(l.speed))S.speed=l.speed;
+  }
+  S.live=l;
+}
+function refreshLive(){renderTop();renderCam();drawMap($('#map'),S.potholes,false);drawMap($('#mini'),S.potholes,true)}
+
+/* ---------- LIVE: Firebase Realtime DB over REST ---------- */
+async function poll(){
+  const base=S.url.replace(/\/$/,'');
+  try{
+    const [a,b]=await Promise.all([fetch(base+'/potholes.json'),fetch(base+'/live.json')]);
+    if(!a.ok)throw new Error('HTTP '+a.status+' (check URL / rules)');
+    const pj=await a.json()||{},lj=b.ok?await b.json():null;
+    ingest(Object.entries(pj).map(([id,o])=>norm(id,o)));
+    if(lj){const fresh=!lj.ts||lj.ts!==S.lastTs;S.lastTs=lj.ts;if(fresh)setLive({lat:+lj.lat,lng:+lj.lng,speed:lj.speed!=null?+lj.speed:NaN});refreshLive()}
+    status('Live · connected','on');
+  }catch(e){status('Live · '+(e.message||'offline'),'err')}
+}
+
+/* ---------- DEMO: simulated drive ---------- */
+const ROUTE=[[26.2290,78.1740],[26.2335,78.1805],[26.2398,78.1852],[26.2455,78.1925],[26.2506,78.1992]];
+function along(u){const n=ROUTE.length-1,f=Math.min(n-1e-9,u*n),i=Math.floor(f),t=f-i,a=ROUTE[i],b=ROUTE[i+1];return[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]}
+const rnd=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.floor(Math.random()*a.length)];
+function mkDemo(id,ts,trip,u,sev){const[la,ln]=along(u);const r=Math.random();
+  return{id,ts,lat:la+rnd(-.0002,.0002),lng:ln+rnd(-.0002,.0002),sev:sev||(r<.5?1:r<.82?2:3),dir:pick(['ahead','left','right']),dist:Math.round(rnd(5,25)),g:+rnd(.6,2.4).toFixed(1),trip}}
+function startDemo(){
+  const list=[];let c=0;
+  ['T1','T2','T3'].forEach((t,ti)=>{const base=Date.now()-(ti+1)*26*36e5;for(let i=0;i<10+ti*4;i++)list.push(mkDemo('d'+(c++),base+i*9e4,t,Math.random()))});
+  const sev=[3,2,2,2,2,1,1,1,1,1,1,1];
+  sev.forEach((s,i)=>list.push(mkDemo('d'+(c++),Date.now()-872e3+i*68e3,'T4',i/12+rnd(0,.05),s)));
+  S.dist=8720;S.tripStart=Date.now()-872e3;S.speed=43;
+  S.seen=new Set(list.map(p=>p.id));S.primed=false;S.trail=[];ingest(list);
+  let u=0,dir=1;
+  S.tick=setInterval(()=>{
+    u+=dir*.004;if(u>1||u<0){dir*=-1;u=Math.max(0,Math.min(1,u))}
+    const[la,ln]=along(u);setLive({lat:la,lng:ln,speed:Math.round(rnd(38,48))});
+    if(Math.random()<.14){ingest(S.potholes.concat(mkDemo('d'+(c++),Date.now(),'T4',u)))}else refreshLive();
+  },1200);
+  status('Demo · simulated drive','on');
+}
+
+/* ---------- mode switching ---------- */
+function stop(){clearInterval(S.tick);clearInterval(S.timer)}
+function connect(){
+  stop();S.potholes=[];S.live=null;S.liveAt=0;S.lastTs=null;S.trail=[];S.dist=0;S.speed=0;S.tripStart=Date.now();S.seen=new Set();S.primed=false;S.selId=null;showSel();
+  $('#modeDemo').classList.toggle('primary',S.mode==='demo');$('#modeLive').classList.toggle('primary',S.mode==='live');
+  if(S.mode==='live'&&S.url){status('Live · connecting…');render();poll();S.timer=setInterval(poll,2000)}
+  else{S.mode='demo';startDemo()}
+}
+$('#gear').onclick=()=>$('#settings').classList.toggle('open');
+$('#modeDemo').onclick=()=>{S.mode='demo';S.cam=$('#camurl').value.trim();saveCfg();connect()};
+$('#modeLive').onclick=()=>{S.url=$('#dburl').value.trim()||S.url;S.cam=$('#camurl').value.trim();if(!/^https:\/\//.test(S.url)){status('Enter your Firebase URL first','err');return}S.mode='live';saveCfg();connect()};
+$('#save').onclick=$('#modeLive').onclick;
+$('#clear').onclick=()=>{S.mode='demo';connect()};
+
+function csv(){return 'time,trip,severity,dir,dist_m,lat,lng\n'+S.potholes.slice().sort((a,b)=>b.ts-a.ts).map(p=>[new Date(p.ts).toISOString(),p.trip,NAME[p.sev],p.dir,p.dist,p.lat,p.lng].join(',')).join('\n')}
+function geo(){return JSON.stringify({type:'FeatureCollection',features:S.potholes.filter(valid).map(p=>({type:'Feature',geometry:{type:'Point',coordinates:[p.lng,p.lat]},properties:{time:new Date(p.ts).toISOString(),trip:p.trip,severity:NAME[p.sev],dir:p.dir,dist_m:p.dist,g:p.g}}))})}
+async function copyTo(btn,fn,label){try{await navigator.clipboard.writeText(fn());btn.textContent='Copied ✓'}catch(e){btn.textContent='Copy blocked here'}setTimeout(()=>btn.textContent=label,2000)}
+$('#copy').onclick=()=>copyTo($('#copy'),csv,'Copy log as CSV');
+$('#expCsv').onclick=()=>copyTo($('#expCsv'),csv,'Copy CSV');
+$('#expGeo').onclick=()=>copyTo($('#expGeo'),geo,'Copy GeoJSON (for QGIS / maps)');
+const THEMES=['violet','green'];let th=0;try{th=Math.max(0,THEMES.indexOf(localStorage.getItem('pw_theme')))}catch(e){}
+document.documentElement.dataset.theme=THEMES[th];
+$('#theme').onclick=()=>{th=(th+1)%THEMES.length;document.documentElement.dataset.theme=THEMES[th];try{localStorage.setItem('pw_theme',THEMES[th])}catch(e){};render()};
+$('#dburl').value=S.url;$('#camurl').value=S.cam;
+connect();
+setInterval(()=>{renderTop();renderCam()},1000);
+</script>
+</body>
+</html>
